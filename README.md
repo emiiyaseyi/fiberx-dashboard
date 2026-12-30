@@ -29,6 +29,13 @@ Open http://localhost:8787 and sign in with your router's admin login.
 On Windows you can double-click `start.cmd` instead.
 If your router is not at `192.168.100.1`, set the `ROUTER_IP` environment variable.
 
+## Start automatically (Windows, optional)
+
+1. Run `powershell -ExecutionPolicy Bypass -File autostart.ps1`.
+2. Sign in once with **Remember on this PC** ticked.
+
+It then runs hidden whenever you are signed in to Windows. Run the script with `-Remove` to undo it.
+
 ## View it on your phone (optional)
 
 1. Install [Tailscale](https://tailscale.com) on the computer and the phone, using the same account.
@@ -37,9 +44,14 @@ If your router is not at `192.168.100.1`, set the `ROUTER_IP` environment variab
 
 The computer must stay on. This path has not yet been tried over a live Tailscale connection.
 
+Also: a monthly data limit, pause and resume, and a history backup download.
+
+Run the checks with `node --test`.
+
 ## Limitations
 
-- The only router changes it makes are blocking or unblocking Wi-Fi devices and restarting the router. Parental controls, site blocking and Wi-Fi settings are not built yet.
+- The router changes it makes: blocking Wi-Fi devices, parental control rules (hours and sites) and restart. Wi-Fi settings are not built yet.
+- Site blocking is a list you type in; the router has no adult or betting categories.
 - History is recorded only while the program is running and signed in.
 - The router does not appear to report data used by each device; use separate Wi-Fi networks to split usage.
 - A fibre line has no SIM, so there is no SMS or USSD.
@@ -48,7 +60,8 @@ The computer must stay on. This path has not yet been tried over a live Tailscal
 
 ## Privacy
 
-- The router password is kept in memory only and is never written to disk.
+- The router password stays in memory unless you choose **Remember on this PC**. It is then saved with Windows
+  data protection for your account (programs running as you could still unlock it) and only used with the same router.
 - `data/` (history, device names) and `captures/` (router page copies) stay on your computer. Git ignores both.
 - The internet check connects to `1.1.1.1` and `8.8.8.8` every few seconds and sends no data.
 

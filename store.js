@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const FILE = path.join(__dirname, 'data', 'history.json');
-const data = { names: {}, seen: {}, daily: {}, outages: [], last: null, wifiDaily: {}, wifiLast: null, tests: [], plan: 50, events: [], health: {}, away: [] };
+const data = { names: {}, seen: {}, daily: {}, outages: [], last: null, wifiDaily: {}, wifiLast: null, tests: [], plan: 50, budget: 0, events: [], health: {}, away: [] };
 try {
   Object.assign(data, JSON.parse(fs.readFileSync(FILE, 'utf8')));
 } catch (err) {
@@ -125,6 +125,12 @@ function removeTest(at) {
   save();
 }
 
+function setLimits(plan, budget) {
+  if (plan > 0 && plan < 10000) data.plan = plan;
+  data.budget = budget > 0 && budget < 1e6 ? budget : 0;
+  save();
+}
+
 // An outage still open when monitoring stops has an unknown end.
 function closeUnknown() {
   for (const o of data.outages) if (!o.end) Object.assign(o, { end: o.start, unknownEnd: true });
@@ -149,4 +155,4 @@ function forget(mac) {
 }
 
 closeUnknown();
-module.exports = { removeTest, forget, restartWatch, data, save, day, recordWifi, recordTest, recordTraffic, recordDevices, recordInternet, closeUnknown, setName };
+module.exports = { setLimits, removeTest, forget, restartWatch, data, save, day, recordWifi, recordTest, recordTraffic, recordDevices, recordInternet, closeUnknown, setName };

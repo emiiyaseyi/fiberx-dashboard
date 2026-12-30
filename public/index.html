@@ -25,9 +25,10 @@
       <input id="password" type="password" autocomplete="current-password" required>
       <button type="button" id="reveal" aria-pressed="false">Show</button>
     </div>
+    <label class="check"><input type="checkbox" id="remember"> Remember on this PC and sign in automatically</label>
     <p id="error" class="error" role="alert"></p>
     <button id="submit" class="primary">Sign in</button>
-    <p class="muted small">Your password goes only to your router and is never saved to disk.</p>
+    <p class="muted small">Your password goes only to your router. It is saved, encrypted, only if you tick the box above.</p>
   </form>
 </main>
 
@@ -49,6 +50,7 @@
     <span id="pill" class="pill"></span>
     <select id="theme" aria-label="Appearance"><option value="">System theme</option><option value="light">Light</option><option value="dark">Dark</option></select>
     <details class="menu"><summary>Customize</summary><div id="customize"></div></details>
+    <button id="pause">Pause</button>
     <button id="signout">Sign out</button>
   </header>
   <main class="content">
@@ -100,6 +102,32 @@
       </table></div>
     </section>
 
+    <section class="card" data-section="Parental control">
+      <h2>Parental control</h2>
+      <p class="muted small">Saved on the router, so it keeps working while this PC is off.</p>
+      <form id="parentalForm">
+        <h3>Who it applies to</h3>
+        <label><input type="checkbox" id="everyone"> Every device (blocked sites only)</label>
+        <div id="children" class="choices"></div>
+        <h3>No internet between</h3>
+        <label><input type="checkbox" id="hoursOn"> Block internet during these hours</label>
+        <div class="filters">
+          <label>From <input type="time" id="hoursFrom" value="21:00"></label>
+          <label>To <input type="time" id="hoursTo" value="06:00"></label>
+        </div>
+        <div id="days" class="choices"></div>
+        <h3>Blocked sites</h3>
+        <textarea id="sites" rows="7" placeholder="One per line, for example example.com" aria-label="Blocked sites"></textarea>
+        <div class="filters">
+          <button type="button" id="betting">Add common betting sites</button>
+          <button type="button" id="adult">Add common porn sites</button>
+          <span id="siteCount" class="muted small"></span>
+          <button id="saveParental" class="save">Save to router</button>
+        </div>
+        <p id="parentalStatus" role="status"></p>
+      </form>
+    </section>
+
     <div class="two">
       <section class="card" data-section="Wi-Fi networks">
         <h2>Wi-Fi networks</h2>
@@ -116,6 +144,18 @@
       <div id="activity" class="rows log"></div>
     </section>
 
+    <section class="card" data-section="Settings">
+      <h2>Settings and backup</h2>
+      <form id="settingsForm" class="filters">
+        <label>Plan speed (Mbps) <input id="setPlan" type="number" min="1" step="1" required></label>
+        <label>Monthly data limit (GB, 0 for none) <input id="setBudget" type="number" min="0" step="1" required></label>
+        <button>Save</button>
+      </form>
+      <p><a href="/api/backup" download>Download a backup of your history</a></p>
+      <p id="savedLogin" class="muted"></p>
+      <button id="forgetLogin">Forget saved router password</button>
+    </section>
+
     <section class="card" id="phone">
       <h2>Phone access</h2>
       <p id="phoneStatus" class="muted"></p>
@@ -129,7 +169,7 @@
     <section class="card" data-section="About">
       <h2>About FiberX</h2>
       <p>A private dashboard for your MTN FibreX line: speed, data usage, connected devices and outages, read from your Huawei router and kept on your own computer.</p>
-      <p class="muted small">It only reads from the router. History is recorded while the program is running and signed in.</p>
+      <p class="muted small">It changes the router only when you block a device, save parental rules or restart it. History is recorded while the program is running and signed in.</p>
     </section>
 
     <section class="card" data-section="Router">

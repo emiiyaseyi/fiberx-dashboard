@@ -10,7 +10,9 @@ const parse = require('./parse');
 const store = require('./store');
 const { survey } = require('./survey');
 const remote = require('./remote');
+const remember = require('./remember');
 const { blocker } = require('./block');
+const { parental, summary } = require('./parental');
 
 const PORT = Number(process.env.PORT) || 8787;
 const ROUTER = process.env.ROUTER_IP || '192.168.100.1';
@@ -23,7 +25,7 @@ let generation = 0;
 let live = emptyState();
 
 function emptyState() {
-  return { optic: null, devices: [], info: null, wifi: [], blocked: [], internet: null, rates: [], updatedAt: null, error: null };
+  return { optic: null, devices: [], info: null, wifi: [], blocked: [], parental: null, paused: false, internet: null, rates: [], updatedAt: null, error: null };
 }
 
 // The router uses a self-signed certificate (HTTPS on port 80), so it cannot be
@@ -52,6 +54,11 @@ function router(method, urlPath, body, cookieHeader) {
 
 // One attempt only: the router locks the login after repeated failures.
 async function login({ username, password }) {
+  // With a saved login, never send the password to a different device.
+  const saved = remember.stored();
+  if (saved && (await remember.identify(ROUTER)) !== saved.router) {
+    if (autoConnecting || credentials) throw new Error('This is not the router the login was saved for.');
+  }
   const token = (await router('POST', '/asp/GetRandCount.asp', '')).text.replace(/^\uFEFF/, '').trim();
   const form = new URLSearchParams({
     UserName: username,
@@ -69,6 +76,8 @@ async function login({ username, password }) {
 const read = async (page) => (await router('GET', page, undefined, cookie)).text;
 const filter = blocker((method, page, body) => router(method, page, body, cookie));
 let changing = false;
+let autoStopped = false; // set by Sign out, or by a rejected saved login
+const family = parental((method, page, body) => router(method, page, body, cookie));
 
 // True if a well-known public address accepts a connection from this PC.
 function reach(host) {
@@ -117,6 +126,11 @@ async function poll(mine, tick) {
       live.wifi = parse.wifi(await read('/html/amp/wlaninfo/wlaninfo.asp'));
       store.recordWifi(live.wifi);
       await readBlocked();
+      try {
+        if (!changing) live.parental = summary(await family.read());
+      } catch (err) {
+        console.log(`Parental control: ${err.message}`);
+      }
     }
     if (tick % 6 === 0) {
       const devices = parse.devices(await read('/html/bbsp/common/GetLanUserDevInfo.asp'));
@@ -146,6 +160,38 @@ async function poll(mine, tick) {
   if (mine === generation) timer = setTimeout(poll, 5000, mine, tick + 1);
 }
 
+// Frees the router's single login, as its own Logout button does.
+async function releaseRouter(session) {
+  if (!session) return;
+  try {
+    const page = await router('GET', '/html/bbsp/parentalctrl/parentalctrlmac.asp', undefined, session);
+    const token = (page.text.match(/id="hwonttoken"\s+value="([^"]+)"/) || [])[1];
+    if (token) await router('POST', '/logout.cgi?RequestFile=html/logout.html', new URLSearchParams({ 'x.X_HW_Token': token }).toString(), session);
+  } catch {
+    // The session then expires on the router by itself.
+  }
+}
+
+// Stops reading the router but remembers the login until sign-out, so it can resume.
+async function setPaused(paused) {
+  if (paused === live.paused) return;
+  if (!paused) {
+    if (!(await login(credentials))) return signOut('The router rejected the saved login. Please sign in again.');
+    live.paused = false;
+    poll(generation, 0);
+    return;
+  }
+  generation += 1;
+  clearTimeout(timer);
+  const session = cookie;
+  cookie = null;
+  Object.assign(live, { paused: true, rates: [], error: null });
+  store.restartWatch();
+  store.closeUnknown();
+  store.save();
+  await releaseRouter(session);
+}
+
 function signOut(message = null) {
   generation += 1;
   clearTimeout(timer);
@@ -156,6 +202,31 @@ function signOut(message = null) {
   store.restartWatch();
   store.closeUnknown();
   store.save();
+}
+
+// Signs in with the saved login once the home router is in reach.
+let autoConnecting = false;
+async function autoConnect() {
+  const saved = remember.stored();
+  if (!saved || credentials || signingIn || autoStopped || autoConnecting) return;
+  autoConnecting = true;
+  try {
+    if ((await remember.identify(ROUTER)) !== saved.router) return;
+    const attempt = await remember.load();
+    if (await login(attempt)) {
+      credentials = attempt;
+      live.error = null;
+      poll(generation, 0);
+    } else {
+      // Do not keep trying a refused password: the router would lock the login.
+      autoStopped = true;
+      live.error = 'The router refused the saved login. Sign in again.';
+    }
+  } catch (err) {
+    console.log(`Automatic sign-in: ${err.message}`);
+  } finally {
+    autoConnecting = false;
+  }
 }
 
 function snapshot() {
@@ -189,6 +260,8 @@ function snapshot() {
     wifiDaily: store.data.wifiDaily,
     tests: store.data.tests.slice().reverse(),
     plan: store.data.plan,
+    budget: store.data.budget,
+    remembered: Boolean(remember.stored()),
     events: store.data.events.slice(-500).reverse(),
     health: store.data.health,
     away: store.data.away.slice().reverse(),
@@ -211,7 +284,7 @@ async function body(req) {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 2048) throw new Error('Request too large');
+    if (raw.length > 8192) throw new Error('Request too large');
   }
   return JSON.parse(raw || '{}');
 }
@@ -235,14 +308,21 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && req.url === '/api/state') {
     if (!unlocked) return json(res, 200, { locked: true, passwordSet: remote.isSet() });
-    return json(res, 200, { ...snapshot(), onThisPc, remoteReady: remote.isSet() });
+    return json(res, 200, { ...snapshot(), onThisPc, remoteReady: remote.isSet(), remembered: Boolean(remember.stored()) });
   }
 
+  if (req.method === 'GET' && req.url === '/api/backup' && unlocked) {
+    res.setHeader('Content-Disposition', 'attachment; filename="fiberx-history.json"');
+    return json(res, 200, store.data);
+  }
   if (req.method !== 'POST') return send(res, 404, 'text/plain', 'Not found');
   if (req.headers.origin !== `${onThisPc ? 'http' : 'https'}://${host}`) return json(res, 403, { error: 'Forbidden' });
 
   try {
     const input = await body(req);
+    if (live.paused && ['/api/block', '/api/parental', '/api/restart'].includes(req.url)) {
+      return json(res, 409, { error: 'Tracking is paused. Press Resume first.' });
+    }
     if (req.url === '/api/unlock') {
       const token = remote.unlock(String(input.password || ''));
       if (!token) return json(res, 401, { error: 'Wrong password. After five wrong tries, wait 15 minutes.' });
@@ -268,14 +348,41 @@ const server = http.createServer(async (req, res) => {
           return json(res, 401, { error: 'The router rejected that login. Check it before retrying, as repeated failures lock it.' });
         }
         credentials = attempt;
+        autoStopped = false;
         poll(generation, 0);
-        return json(res, 200, {});
+        let warning = null;
+        if (input.remember && onThisPc) {
+          try {
+            const identity = await remember.identify(ROUTER);
+            if (!identity) throw new Error('the router could not be identified');
+            await remember.save(attempt, identity);
+          } catch (err) {
+            warning = `Signed in, but the login was not saved: ${err.message.split('\n')[0]}`;
+          }
+        }
+        return json(res, 200, { warning });
       } finally {
         signingIn = false;
       }
     }
+    if (req.url === '/api/forget-login') {
+      remember.forget();
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/pause') {
+      if (!credentials) return json(res, 401, { error: 'Sign in to the router first.' });
+      await setPaused(Boolean(input.paused));
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/settings') {
+      store.setLimits(Number(input.plan), Number(input.budget));
+      return json(res, 200, {});
+    }
     if (req.url === '/api/logout') {
+      const session = cookie;
+      autoStopped = true;
       signOut();
+      await releaseRouter(session);
       return json(res, 200, {});
     }
     if (req.url === '/api/test') {
@@ -288,6 +395,19 @@ const server = http.createServer(async (req, res) => {
     if (req.url === '/api/test-delete') {
       store.removeTest(Number(input.at));
       return json(res, 200, {});
+    }
+    if (req.url === '/api/parental') {
+      if (!credentials) return json(res, 401, { error: 'Sign in to the router first.' });
+      if (changing) return json(res, 409, { error: 'Another change is still being saved.' });
+      changing = true;
+      try {
+        live.parental = summary(await family.apply(input));
+        return json(res, 200, {});
+      } catch (err) {
+        return json(res, 502, { error: err.message });
+      } finally {
+        changing = false;
+      }
     }
     if (req.url === '/api/restart') {
       if (!credentials) return json(res, 401, { error: 'Sign in to the router first.' });
@@ -338,4 +458,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => console.log(`Open http://localhost:${PORT}`));
+// A second copy, for example start.cmd while already running, just exits.
+server.on('error', (err) => {
+  console.log(err.code === 'EADDRINUSE' ? `FiberX is already running: http://localhost:${PORT}` : err.message);
+  process.exit(err.code === 'EADDRINUSE' ? 0 : 1);
+});
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`Open http://localhost:${PORT}`);
+  autoConnect();
+  setInterval(autoConnect, 30000);
+});

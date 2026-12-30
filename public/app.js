@@ -217,6 +217,7 @@ function render() {
     tile(`Used: ${periodName}`, bytes(used.down + used.up), `${bytes(used.down)} down, ${bytes(used.up)} up`),
     tile('Fibre signal', optic?.rx != null ? `${optic.rx} dBm` : '--', optic ? signal(optic.rx) : ''),
     reliability(),
+    monthTile(),
     tile('Devices online', String(state.devices.filter((d) => d.online).length), `${state.devices.length} seen in total`));
 
   speedChart(rates);
@@ -226,6 +227,15 @@ function render() {
   $('away').replaceChildren(...state.away.filter((a) => within(dayKey(a.to))).slice(0, 10).map((a) =>
     row(`While away, ${when(a.from)} to ${when(a.to)}`, `${bytes(a.down)} down, ${bytes(a.up)} up`)));
   activityRows();
+  parentalForm();
+  settingsForm();
+  $('savedLogin').textContent = state.remembered ? 'The router password is saved on this PC, encrypted.' : 'The router password is not saved. To save it, sign out and tick the box when signing in.';
+  $('forgetLogin').hidden = !state.remembered;
+  $('pause').textContent = state.paused ? 'Resume' : 'Pause';
+  if (state.paused) {
+    $('pill').textContent = 'Tracking paused';
+    $('pill').className = 'pill';
+  }
   deviceRows();
 
   $('wifi').replaceChildren(...state.wifi.map((w) =>
@@ -305,6 +315,109 @@ function alerts() {
   if (!$('alerts').checked || !window.Notification || Notification.permission !== 'granted') return;
   for (const e of fresh) new Notification('FiberX', { body: eventText(e) });
 }
+
+// The form is filled from the router until the user starts editing it.
+let editing = false;
+const BETTING = ['bet9ja.com', 'sportybet.com', 'betking.com', '1xbet.ng', 'betway.com.ng', 'nairabet.com', 'msport.com', 'bangbet.com'];
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+$('days').append(...DAYS.map((day, i) => el('label', {}, el('input', { type: 'checkbox', value: String(i + 1), checked: true }), ` ${day}`)));
+const ticked = (id) => [...$(id).querySelectorAll('input:checked')].map((i) => i.value);
+
+function parentalForm() {
+  const saved = state.parental;
+  $('saveParental').disabled = !saved || $('saveParental').textContent !== 'Save to router';
+  if (editing || !saved) return;
+  $('everyone').checked = saved.everyone;
+  $('children').replaceChildren(...state.devices.map((d) => el('label', {},
+    el('input', { type: 'checkbox', value: d.mac, checked: saved.devices.includes(d.mac) }), ` ${deviceName(d)}`)));
+  $('hoursOn').checked = Boolean(saved.hours);
+  if (saved.hours) {
+    $('hoursFrom').value = saved.hours.from;
+    $('hoursTo').value = saved.hours.to;
+    for (const box of $('days').querySelectorAll('input')) box.checked = saved.hours.days.includes(Number(box.value));
+  }
+  $('sites').value = saved.sites.join('\n');
+  countSites();
+}
+
+$('parentalForm').addEventListener('input', () => { editing = true; });
+const ADULT = ['pornhub.com', 'xvideos.com', 'xnxx.com', 'xhamster.com', 'redtube.com', 'youporn.com', 'spankbang.com', 'eporner.com', 'chaturbate.com', 'stripchat.com', 'onlyfans.com', 'brazzers.com'];
+const siteLines = () => $('sites').value.split(/\s+/).filter(Boolean);
+function countSites() {
+  $('siteCount').textContent = `${siteLines().length} of 128 sites`;
+}
+for (const [button, list] of [['betting', BETTING], ['adult', ADULT]]) {
+  $(button).addEventListener('click', () => {
+    $('sites').value = [...new Set([...siteLines(), ...list])].join('\n');
+    editing = true;
+    countSites();
+  });
+}
+$('sites').addEventListener('input', countSites);
+$('parentalForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const status = $('parentalStatus');
+  $('saveParental').disabled = true;
+  $('saveParental').textContent = 'Saving, please wait...';
+  status.textContent = '';
+  try {
+    await post('/api/parental', {
+      everyone: $('everyone').checked,
+      devices: ticked('children'),
+      hours: $('hoursOn').checked ? { from: $('hoursFrom').value, to: $('hoursTo').value, days: ticked('days') } : null,
+      sites: $('sites').value.split(/\s+/).filter(Boolean),
+    });
+    editing = false;
+    status.className = 'online';
+    status.textContent = 'Saved on the router.';
+  } catch (err) {
+    status.className = 'blocked';
+    status.textContent = err.message;
+  }
+  $('saveParental').disabled = false;
+  $('saveParental').textContent = 'Save to router';
+  refresh();
+});
+
+function monthUse() {
+  const month = state.today.slice(0, 7);
+  const days = Object.entries(state.daily).filter(([day]) => day.startsWith(month)).map(([, use]) => use);
+  const away = state.away.filter((a) => dayKey(a.to).startsWith(month));
+  const total = sum([...days, ...away]);
+  return total.down + total.up;
+}
+function monthTile() {
+  const used = monthUse();
+  if (!state.budget) return tile('This month', bytes(used), 'No limit set');
+  const share = Math.round((used / (state.budget * 1e9)) * 100);
+  return tile('This month', bytes(used), `${share}% of ${state.budget} GB${share >= 100 ? ': limit passed' : share >= 80 ? ': nearly there' : ''}`);
+}
+
+function settingsForm() {
+  for (const [id, value] of [['setPlan', state.plan], ['setBudget', state.budget]]) {
+    if (document.activeElement !== $(id)) $(id).value = value;
+  }
+}
+$('settingsForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  await post('/api/settings', { plan: $('setPlan').value, budget: $('setBudget').value });
+  document.activeElement.blur();
+  refresh();
+});
+$('forgetLogin').addEventListener('click', async () => {
+  await post('/api/forget-login', {});
+  refresh();
+});
+$('pause').addEventListener('click', async () => {
+  $('pause').disabled = true;
+  try {
+    await post('/api/pause', { paused: !state.paused });
+  } catch (err) {
+    alert(err.message);
+  }
+  $('pause').disabled = false;
+  refresh();
+});
 
 function exportCsv() {
   const days = Object.entries(pick(state.daily)).sort();
@@ -415,7 +528,8 @@ $('form').addEventListener('submit', async (event) => {
   $('submit').textContent = 'Signing in...';
   $('error').textContent = '';
   try {
-    await post('/api/login', { username: $('username').value, password: $('password').value });
+    const answer = await post('/api/login', { username: $('username').value, password: $('password').value, remember: $('remember').checked });
+    if (answer.warning) alert(answer.warning);
     $('password').value = '';
     await refresh();
   } catch (err) {
