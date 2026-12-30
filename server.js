@@ -1,0 +1,293 @@
+// FiberX dashboard: local bridge between your browser and a Huawei HG8145X7 router.
+// Read-only: it never changes router settings. No dependencies. Run: node server.js
+'use strict';
+const http = require('http');
+const https = require('https');
+const net = require('net');
+const fs = require('fs');
+const path = require('path');
+const parse = require('./parse');
+const store = require('./store');
+const { survey } = require('./survey');
+const remote = require('./remote');
+
+const PORT = Number(process.env.PORT) || 8787;
+const ROUTER = process.env.ROUTER_IP || '192.168.100.1';
+
+let cookie = null;      // router session, memory only
+let credentials = null; // memory only, used to sign in again when the session expires
+let timer = null;
+let signingIn = false;
+let generation = 0;
+let live = emptyState();
+
+function emptyState() {
+  return { optic: null, devices: [], info: null, wifi: [], internet: null, rates: [], updatedAt: null, error: null };
+}
+
+// The router uses a self-signed certificate (HTTPS on port 80), so it cannot be
+// verified. This exception applies only to requests sent to the router.
+function router(method, urlPath, body, cookieHeader) {
+  return new Promise((resolve, reject) => {
+    const headers = { Referer: `https://${ROUTER}:80/` };
+    if (cookieHeader) headers.Cookie = cookieHeader;
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      headers['Content-Length'] = Buffer.byteLength(body);
+    }
+    const req = https.request(
+      { host: ROUTER, port: 80, method, path: urlPath, headers, rejectUnauthorized: false, timeout: 10000 },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () =>
+          resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+      });
+    req.on('timeout', () => req.destroy(new Error('The router did not respond in time.')));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+// One attempt only: the router locks the login after repeated failures.
+async function login({ username, password }) {
+  const token = (await router('POST', '/asp/GetRandCount.asp', '')).text.replace(/^\uFEFF/, '').trim();
+  const form = new URLSearchParams({
+    UserName: username,
+    PassWord: Buffer.from(password, 'utf8').toString('base64'),
+    Language: 'english',
+    'x.X_HW_Token': token,
+  }).toString();
+  const res = await router('POST', '/login.cgi', form, 'Cookie=body:Language:english:id=-1');
+  const session = (res.headers['set-cookie'] || []).find((c) => /sid=/i.test(c));
+  if (!session) return false;
+  cookie = session.split(';')[0];
+  return true;
+}
+
+const read = async (page) => (await router('GET', page, undefined, cookie)).text;
+
+// True if a well-known public address accepts a connection from this PC.
+function reach(host) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port: 443, timeout: 3000 });
+    const done = (ok) => { socket.destroy(); resolve(ok); };
+    socket.on('connect', () => done(true));
+    socket.on('timeout', () => done(false));
+    socket.on('error', () => done(false));
+  });
+}
+
+async function poll(mine, tick) {
+  try {
+    let optic = parse.optic(await read('/html/amp/opticinfo/opticinfo.asp'));
+    if (!optic) {
+      // The session has expired. Try once more with the same credentials.
+      if (!(await login(credentials))) return signOut('The router session ended. Please sign in again.');
+      optic = parse.optic(await read('/html/amp/opticinfo/opticinfo.asp'));
+      if (!optic) throw new Error('The router did not return its status page.');
+    }
+    const sampledAt = Date.now();
+    if (mine !== generation) return;
+
+    if (tick === 1) {
+      await survey((method, page, body) => router(method, page, body, cookie))
+        .catch((err) => console.log(`Control page copy failed: ${err.message}`));
+    }
+    if (tick % 12 === 0) {
+      const info = parse.info(await read('/html/ssmp/deviceinfo/deviceinfo.asp'));
+      if (info) live.info = { ...info, at: Date.now() };
+    }
+    if (tick % 6 === 0) {
+      live.wifi = parse.wifi(await read('/html/amp/wlaninfo/wlaninfo.asp'));
+      store.recordWifi(live.wifi);
+    }
+    if (tick % 6 === 0) {
+      const devices = parse.devices(await read('/html/bbsp/common/GetLanUserDevInfo.asp'));
+      if (devices.length) {
+        live.devices = devices;
+        store.recordDevices(devices);
+      }
+    }
+    const internet = (await Promise.all([reach('1.1.1.1'), reach('8.8.8.8')])).some(Boolean);
+    if (mine !== generation) return;
+
+    live.optic = optic;
+    live.internet = internet;
+    store.recordInternet(internet);
+    if (optic.down !== null && optic.up !== null) {
+      const booted = live.info?.uptime ? live.info.at - live.info.uptime * 1000 : null;
+      live.rates.push({ at: sampledAt, ...store.recordTraffic(optic.down, optic.up, booted, sampledAt) });
+      live.rates = live.rates.slice(-60);
+    }
+    live.updatedAt = Date.now();
+    live.error = null;
+    store.save();
+  } catch (err) {
+    if (mine !== generation) return;
+    live.error = `Cannot read the router: ${err.message}`;
+  }
+  if (mine === generation) timer = setTimeout(poll, 5000, mine, tick + 1);
+}
+
+function signOut(message = null) {
+  generation += 1;
+  clearTimeout(timer);
+  cookie = null;
+  credentials = null;
+  live = emptyState();
+  live.error = message;
+  store.restartWatch();
+  store.closeUnknown();
+  store.save();
+}
+
+function snapshot() {
+  const now = Date.now();
+  const names = store.data.names;
+  const online = new Map(live.devices.filter((d) => d.online).map((d) => [d.mac, d]));
+  const devices = Object.entries(store.data.seen).map(([mac, s]) => {
+    const d = online.get(mac);
+    return {
+      mac,
+      type: s.type || '',
+      name: names[mac] || '',
+      host: s.host,
+      ip: s.ip,
+      online: Boolean(d),
+      wifi: d ? d.wifi : null,
+      port: d ? d.port : '',
+      connectedFor: d ? d.connectedFor : '',
+      firstSeen: s.first,
+      lastOnline: s.lastOnline || null,
+      isNew: !s.baseline && !names[mac] && now - s.first < 86400000,
+    };
+  });
+  return {
+    signedIn: Boolean(credentials),
+    ...live,
+    devices,
+    daily: store.data.daily,
+    today: store.day(now),
+    outages: store.data.outages.slice().reverse(),
+    wifiDaily: store.data.wifiDaily,
+    tests: store.data.tests.slice().reverse(),
+    plan: store.data.plan,
+    events: store.data.events.slice(-500).reverse(),
+    health: store.data.health,
+    away: store.data.away.slice().reverse(),
+  };
+}
+
+function send(res, status, type, body) {
+  res.writeHead(status, {
+    'Content-Type': type,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'",
+  });
+  res.end(body);
+}
+const json = (res, status, data) => send(res, status, 'application/json', JSON.stringify(data));
+
+async function body(req) {
+  let raw = '';
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 2048) throw new Error('Request too large');
+  }
+  return JSON.parse(raw || '{}');
+}
+
+const FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
+
+const server = http.createServer(async (req, res) => {
+  // Accept this PC, or this PC's private Tailscale name. Refuse everything else.
+  const host = req.headers.host || '';
+  const onThisPc = [`localhost:${PORT}`, `127.0.0.1:${PORT}`].includes(host) && !req.headers['x-forwarded-for'];
+  if (!onThisPc && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/i.test(host)) return send(res, 403, 'text/plain', 'Forbidden');
+  const unlocked = onThisPc || remote.allowed(req.headers.cookie);
+
+  if (req.method === 'GET' && Object.hasOwn(FILES, req.url)) {
+    const [file, type] = FILES[req.url];
+    return send(res, 200, type, fs.readFileSync(path.join(__dirname, 'public', file)));
+  }
+  if (req.method === 'GET' && req.url === '/api/state') {
+    if (!unlocked) return json(res, 200, { locked: true, passwordSet: remote.isSet() });
+    return json(res, 200, { ...snapshot(), onThisPc, remoteReady: remote.isSet() });
+  }
+
+  if (req.method !== 'POST') return send(res, 404, 'text/plain', 'Not found');
+  if (req.headers.origin !== `${onThisPc ? 'http' : 'https'}://${host}`) return json(res, 403, { error: 'Forbidden' });
+
+  try {
+    const input = await body(req);
+    if (req.url === '/api/unlock') {
+      const token = remote.unlock(String(input.password || ''));
+      if (!token) return json(res, 401, { error: 'Wrong password. After five wrong tries, wait 15 minutes.' });
+      res.setHeader('Set-Cookie', `fx=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000`);
+      return json(res, 200, {});
+    }
+    if (!unlocked) return json(res, 403, { error: 'Enter the dashboard password first.' });
+    if (req.url === '/api/remote-password') {
+      const password = String(input.password || '');
+      if (!onThisPc) return json(res, 403, { error: 'Set this on the PC itself.' });
+      if (password.length < 10) return json(res, 400, { error: 'Use at least 10 characters.' });
+      remote.setPassword(password);
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/login') {
+      const attempt = { username: String(input.username || ''), password: String(input.password || '') };
+      if (!attempt.username || !attempt.password) return json(res, 400, { error: 'Enter both username and password.' });
+      if (signingIn) return json(res, 409, { error: 'A sign-in is already running.' });
+      signingIn = true;
+      try {
+        signOut();
+        if (!(await login(attempt))) {
+          return json(res, 401, { error: 'The router rejected that login. Check it before retrying, as repeated failures lock it.' });
+        }
+        credentials = attempt;
+        poll(generation, 0);
+        return json(res, 200, {});
+      } finally {
+        signingIn = false;
+      }
+    }
+    if (req.url === '/api/logout') {
+      signOut();
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/test') {
+      const down = Number(input.down);
+      const up = Number(input.up) || null;
+      if (!(down > 0 && down < 10000)) return json(res, 400, { error: 'Enter the download speed in Mbps.' });
+      store.recordTest({ at: Date.now(), down, up });
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/test-delete') {
+      store.removeTest(Number(input.at));
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/forget') {
+      const mac = String(input.mac);
+      if (live.devices.some((d) => d.mac === mac && d.online)) return json(res, 409, { error: 'That device is online.' });
+      if (!store.forget(mac)) return json(res, 404, { error: 'Unknown device' });
+      live.devices = live.devices.filter((d) => d.mac !== mac);
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/name') {
+      const ok = store.setName(String(input.mac), String(input.name || '').trim().slice(0, 40));
+      return json(res, ok ? 200 : 404, ok ? {} : { error: 'Unknown device' });
+    }
+    return json(res, 404, { error: 'Not found' });
+  } catch (err) {
+    return json(res, 502, { error: `Could not reach the router: ${err.message}` });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => console.log(`Open http://localhost:${PORT}`));

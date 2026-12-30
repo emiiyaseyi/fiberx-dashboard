@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FiberX Dashboard</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<main id="signin" class="signin" hidden>
+  <section class="brand">
+    <div class="logo">Fx</div>
+    <h1>Your fibre line, at a glance.</h1>
+    <p>Live speed, data usage, connected devices and outage history, straight from your router.</p>
+  </section>
+  <form id="form" class="card">
+    <h2>Sign in to your router</h2>
+    <p class="muted">Use the admin login, often printed on the router's sticker.</p>
+    <label for="username">Username</label>
+    <input id="username" autocomplete="username" required>
+    <label for="password">Password</label>
+    <div class="secret">
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button type="button" id="reveal" aria-pressed="false">Show</button>
+    </div>
+    <p id="error" class="error" role="alert"></p>
+    <button id="submit" class="primary">Sign in</button>
+    <p class="muted small">Your password goes only to your router and is never saved to disk.</p>
+  </form>
+</main>
+
+<main id="lock" class="lock" hidden>
+  <form id="unlockForm" class="card">
+    <div class="logo">Fx</div>
+    <h2>Dashboard password</h2>
+    <p id="lockHint" class="muted"></p>
+    <label for="unlockPassword">Password</label>
+    <input id="unlockPassword" type="password" autocomplete="current-password" required>
+    <p id="unlockError" class="error" role="alert"></p>
+    <button class="primary">Open dashboard</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <div class="title"><div class="logo small">Fx</div><strong>FiberX</strong></div>
+    <span id="pill" class="pill"></span>
+    <select id="theme" aria-label="Appearance"><option value="">System theme</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    <details class="menu"><summary>Customize</summary><div id="customize"></div></details>
+    <button id="signout">Sign out</button>
+  </header>
+  <main class="content">
+    <p id="warning" class="banner" role="alert" hidden></p>
+
+    <section class="card filters">
+      <label>Period <select id="range"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="all">All time</option><option value="custom">Custom dates</option></select></label>
+      <label class="custom" hidden>From <input id="from" type="date"></label>
+      <label class="custom" hidden>To <input id="to" type="date"></label>
+      <button id="export">Export usage (CSV)</button>
+    </section>
+
+    <section class="tiles" id="tiles"></section>
+
+    <section class="card" data-section="Speed test">
+      <h2>Speed against your <b id="plan"></b> Mbps plan</h2>
+      <p>Run a test at <a href="https://fast.com" target="_blank" rel="noreferrer">fast.com</a>, then log the result here. Use a cable or sit near the router on 5 GHz, with other devices idle.</p>
+      <form id="testForm" class="filters">
+        <label>Download Mbps <input id="testDown" type="number" min="0.1" step="0.1" required></label>
+        <label>Upload Mbps <input id="testUp" type="number" min="0" step="0.1"></label>
+        <button>Log result</button>
+      </form>
+      <p id="testError" class="error" role="alert"></p>
+      <div id="tests" class="rows"></div>
+    </section>
+
+    <section class="card" data-section="Live speed">
+      <div class="head"><h2>Live speed</h2><div class="legend"><span class="k down"></span>Download<span class="k up"></span>Upload</div></div>
+      <div id="speed" class="chart"></div>
+    </section>
+
+    <section class="card" data-section="Usage by Wi-Fi network">
+      <h2>Usage by Wi-Fi network</h2>
+      <div id="networks" class="rows"></div>
+    </section>
+
+    <section class="card" data-section="Daily data usage">
+      <div class="head"><h2>Daily data usage</h2><div class="legend"><span class="k down"></span>Download<span class="k up"></span>Upload</div></div>
+      <div id="daily" class="chart"></div>
+      <div id="away" class="rows"></div>
+      <p class="muted small">Daily bars count time the dashboard was running, plus same-day gaps. Longer gaps are listed as "while away", unless the router restarted in between.</p>
+    </section>
+
+    <section class="card" data-section="Devices">
+      <div class="head"><h2>Devices</h2><input id="search" type="search" placeholder="Search devices" aria-label="Search devices"></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Device</th><th>IP address</th><th>Connection</th><th>Status</th><th></th></tr></thead>
+        <tbody id="devices"></tbody>
+      </table></div>
+    </section>
+
+    <div class="two">
+      <section class="card" data-section="Wi-Fi networks">
+        <h2>Wi-Fi networks</h2>
+        <div id="wifi" class="rows"></div>
+      </section>
+      <section class="card" data-section="Internet outages">
+        <h2>Internet outages</h2>
+        <div id="outages" class="rows"></div>
+      </section>
+    </div>
+
+    <section class="card" data-section="Activity">
+      <div class="head"><h2>Activity</h2><label><input id="alerts" type="checkbox"> Alert me about new devices and outages</label></div>
+      <div id="activity" class="rows log"></div>
+    </section>
+
+    <section class="card" id="phone">
+      <h2>Phone access</h2>
+      <p id="phoneStatus" class="muted"></p>
+      <form id="phoneForm" class="filters">
+        <label>New dashboard password <input id="phonePassword" type="password" autocomplete="new-password" minlength="10" required></label>
+        <button>Save</button>
+      </form>
+      <p id="phoneError" class="error" role="alert"></p>
+    </section>
+
+    <section class="card" data-section="Router">
+      <h2>Router</h2>
+      <div id="router" class="rows"></div>
+    </section>
+  </main>
+</div>
+
+<div id="tip" class="tip" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
