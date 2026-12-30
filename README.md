@@ -39,7 +39,7 @@ The computer must stay on. This path has not yet been tried over a live Tailscal
 
 ## Limitations
 
-- It only **reads** from the router. Blocking, parental controls, Wi-Fi settings and restart are not built yet.
+- The only router changes it makes are blocking or unblocking Wi-Fi devices and restarting the router. Parental controls, site blocking and Wi-Fi settings are not built yet.
 - History is recorded only while the program is running and signed in.
 - The router does not appear to report data used by each device; use separate Wi-Fi networks to split usage.
 - A fibre line has no SIM, so there is no SMS or USSD.

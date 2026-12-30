@@ -5,8 +5,21 @@ const fs = require('fs');
 const path = require('path');
 
 const DIR = path.join(__dirname, 'captures');
-const WANTED = /parent|mac_?filter|wlanfilter|qos|bandwidth|speed|wlanbasic|wlancfg|guest|reset|reboot|ssmp\/(?:restore|devmanage|maintain)/i;
-const EXTRA = ['/html/amp/wlaninfo/getassociateddeviceinfo.asp'];
+// Sub-pages the menu does not list: parental rules, site filters, DNS, Wi-Fi timer.
+const EXTRA = [
+  '/html/bbsp/parentalctrl/parentalctrlmac.asp',
+  '/html/bbsp/parentalctrl/parentalctrltemplate.asp',
+  '/html/bbsp/parentalctrl/parentalctrlcategory.asp',
+  '/html/bbsp/dhcpservercfg/dhcp2.asp',
+  '/html/bbsp/dhcp/dhcp.asp',
+  '/html/amp/wifische/WlanSchedule.asp',
+  '/html/bbsp/parentalctrl/parentalctrltemplatename.asp',
+  '/html/bbsp/parentalctrl/parentalctrltime.asp',
+  '/html/bbsp/parentalctrl/parentalctrlurl.asp',
+  '/html/bbsp/parentalctrl/urlList.asp',
+  '/html/bbsp/common/parentalctrlinfo.asp',
+];
+const fileFor = (page) => `control_${page.slice(1).replace(/\//g, '_')}.txt`;
 
 const redact = (text) => text
   .replace(/((?:password|passwd|presharedkey|passphrase|wepkey|\bpsk)\w*["']?\s*[:=]\s*)(["'])(?:(?!\2).)*\2/gi, '$1$2[redacted]$2')
@@ -16,17 +29,12 @@ const redact = (text) => text
 const save = (name, text) => fs.writeFileSync(path.join(DIR, name), redact(text));
 
 async function survey(request) {
-  const done = path.join(DIR, 'menu.txt');
-  if (fs.existsSync(done)) return;
   fs.mkdirSync(DIR, { recursive: true });
-  const menu = await request('POST', '/asp/getMenuArray.asp', '');
-  const decoded = menu.text.replace(/\\x([0-9a-fA-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16)));
-  const links = [...decoded.matchAll(/[\w./-]+\.asp/g)].map((m) => `/${m[0].replace(/^[./]+/, '')}`);
-  for (const page of [...new Set([...links.filter((l) => WANTED.test(l)), ...EXTRA])].slice(0, 20)) {
+  for (const page of EXTRA) {
+    if (fs.existsSync(path.join(DIR, fileFor(page)))) continue;
     const res = await request('GET', page);
-    if (res.status === 200) save(`control_${page.slice(1).replace(/\//g, '_')}.txt`, res.text);
+    if (res.status === 200) save(fileFor(page), res.text);
   }
-  save('menu.txt', decoded);
 }
 
 module.exports = { survey };

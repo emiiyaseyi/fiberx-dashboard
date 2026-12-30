@@ -154,6 +154,8 @@ function deviceRows() {
     .filter((d) => dayKey(d.firstSeen) <= to && dayKey(d.lastOnline || d.firstSeen) >= from)
     .filter((d) => `${deviceName(d)} ${d.host} ${d.ip} ${d.mac}`.toLowerCase().includes(query))
     .sort((a, b) => b.online - a.online || (a.name || a.host).localeCompare(b.name || b.host));
+  // Keep the buttons still while a change is being saved.
+  if ([...$('devices').querySelectorAll('button')].some((b) => b.disabled)) return;
   $('devices').replaceChildren(...list.map((d) => {
     const rename = el('button', { textContent: 'Rename' });
     rename.addEventListener('click', async () => {
@@ -168,16 +170,32 @@ function deviceRows() {
       await post('/api/forget', { mac: d.mac });
       refresh();
     });
+    const blocked = state.blocked.includes(d.mac);
+    const block = el('button', { textContent: blocked ? 'Unblock' : 'Block' });
+    block.addEventListener('click', async () => {
+      if (!blocked && !confirm(`Block ${deviceName(d)} from your Wi-Fi?`)) return;
+      block.disabled = true;
+      block.textContent = 'Saving...';
+      try {
+        await post('/api/block', { mac: d.mac, blocked: !blocked });
+      } catch (err) {
+        alert(err.message);
+      }
+      // Allow the table to redraw with the new state.
+      block.disabled = false;
+      block.textContent = blocked ? 'Unblock' : 'Block';
+      refresh();
+    });
     const title = el('td', {},
       el('strong', { textContent: deviceName(d) }),
       ...(d.isNew ? [el('span', { className: 'badge', textContent: 'NEW' })] : []),
       el('div', { className: 'muted small', textContent: isPrivate(d.mac) ? `${d.mac} · private address` : d.mac }));
     const link = !d.online ? '--' : d.wifi ? ssids.get(d.port) || 'Wi-Fi' : `Cable ${d.port}`;
     const [h, m] = (d.connectedFor || '0:0').split(':').map(Number);
-    const status = d.online ? `Online ${duration(h * 3600 + m * 60)}`
+    const status = state.blocked.includes(d.mac) ? 'Blocked' : d.online ? `Online ${duration(h * 3600 + m * 60)}`
       : d.lastOnline ? `Last seen ${when(d.lastOnline)}` : 'Offline';
     return el('tr', {}, title, el('td', { textContent: d.online ? d.ip : '--' }), el('td', { textContent: link }),
-      el('td', { textContent: status, className: d.online ? 'online' : 'muted' }), el('td', {}, rename, ' ', forget));
+      el('td', { textContent: status, className: state.blocked.includes(d.mac) ? 'blocked' : d.online ? 'online' : 'muted' }), el('td', {}, block, ' ', rename, ' ', forget));
   }));
 }
 
@@ -325,6 +343,15 @@ $('range').addEventListener('change', () => {
 $('from').addEventListener('change', render);
 $('to').addEventListener('change', render);
 $('export').addEventListener('click', exportCsv);
+$('restart').addEventListener('click', async () => {
+  if (!confirm('Restart the router? Internet and Wi-Fi will drop for a few minutes for everyone.')) return;
+  try {
+    await post('/api/restart', {});
+    alert('Restart sent. The dashboard will reconnect when the router is back.');
+  } catch (err) {
+    alert(err.message);
+  }
+});
 $('alerts').checked = localStorage.getItem('alerts') === 'on' && window.Notification?.permission === 'granted';
 $('alerts').addEventListener('change', async () => {
   if ($('alerts').checked && (await window.Notification?.requestPermission()) !== 'granted') $('alerts').checked = false;

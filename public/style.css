@@ -83,3 +83,4 @@ a { color: var(--down); }
 #phoneForm button { margin-left: 0; }
 .log { max-height: 18rem; overflow-y: auto; }
 td:last-child { white-space: nowrap; }
+.blocked { color: var(--bad); font-weight: 600; }

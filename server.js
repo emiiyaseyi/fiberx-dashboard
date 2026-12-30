@@ -10,6 +10,7 @@ const parse = require('./parse');
 const store = require('./store');
 const { survey } = require('./survey');
 const remote = require('./remote');
+const { blocker } = require('./block');
 
 const PORT = Number(process.env.PORT) || 8787;
 const ROUTER = process.env.ROUTER_IP || '192.168.100.1';
@@ -22,7 +23,7 @@ let generation = 0;
 let live = emptyState();
 
 function emptyState() {
-  return { optic: null, devices: [], info: null, wifi: [], internet: null, rates: [], updatedAt: null, error: null };
+  return { optic: null, devices: [], info: null, wifi: [], blocked: [], internet: null, rates: [], updatedAt: null, error: null };
 }
 
 // The router uses a self-signed certificate (HTTPS on port 80), so it cannot be
@@ -66,6 +67,8 @@ async function login({ username, password }) {
 }
 
 const read = async (page) => (await router('GET', page, undefined, cookie)).text;
+const filter = blocker((method, page, body) => router(method, page, body, cookie));
+let changing = false;
 
 // True if a well-known public address accepts a connection from this PC.
 function reach(host) {
@@ -76,6 +79,18 @@ function reach(host) {
     socket.on('timeout', () => done(false));
     socket.on('error', () => done(false));
   });
+}
+
+function showBlocked(f) {
+  live.blocked = f.enabled && !f.allowList ? [...new Set(f.rules.map((r) => r.mac))] : [];
+}
+// A problem with the block list must not stop the rest of the dashboard.
+async function readBlocked() {
+  try {
+    showBlocked(await filter.read());
+  } catch (err) {
+    console.log(`Block list: ${err.message}`);
+  }
 }
 
 async function poll(mine, tick) {
@@ -101,6 +116,7 @@ async function poll(mine, tick) {
     if (tick % 6 === 0) {
       live.wifi = parse.wifi(await read('/html/amp/wlaninfo/wlaninfo.asp'));
       store.recordWifi(live.wifi);
+      await readBlocked();
     }
     if (tick % 6 === 0) {
       const devices = parse.devices(await read('/html/bbsp/common/GetLanUserDevInfo.asp'));
@@ -272,6 +288,38 @@ const server = http.createServer(async (req, res) => {
     if (req.url === '/api/test-delete') {
       store.removeTest(Number(input.at));
       return json(res, 200, {});
+    }
+    if (req.url === '/api/restart') {
+      if (!credentials) return json(res, 401, { error: 'Sign in to the router first.' });
+      // The same request the router's own pages use to reboot it.
+      const page = await read('/html/amp/opticinfo/opticinfo.asp');
+      const token = (page.match(/id="onttoken1"[^>]*value="([^"]+)"/) || [])[1];
+      if (!token) return json(res, 502, { error: 'The router did not give a restart token.' });
+      const reply = await router('POST', '/resetBoard.cgi?&RequestFile=html/amp/opticinfo/opticinfo.asp',
+        new URLSearchParams({ 'x.X_HW_Token': token }).toString(), cookie);
+      if (reply.status !== 200) return json(res, 502, { error: `The router refused to restart (${reply.status}).` });
+      return json(res, 200, {});
+    }
+    if (req.url === '/api/block') {
+      const mac = String(input.mac);
+      if (!credentials) return json(res, 401, { error: 'Sign in to the router first.' });
+      if (!Object.hasOwn(store.data.seen, mac)) return json(res, 404, { error: 'Unknown device' });
+      const device = live.devices.find((d) => d.mac === mac);
+      if (device?.online && !device.wifi) return json(res, 409, { error: 'This device uses a cable, which the Wi-Fi block cannot stop.' });
+      const networks = live.wifi.filter((w) => w.enabled).map((w) => w.id);
+      if (!networks.length) return json(res, 409, { error: 'Wi-Fi networks are not loaded yet. Try again in a moment.' });
+      if (changing) return json(res, 409, { error: 'Another change is still being saved.' });
+      changing = true;
+      try {
+        showBlocked(input.blocked
+          ? await filter.block(mac, store.data.names[mac] || store.data.seen[mac].host || 'device', networks)
+          : await filter.unblock(mac));
+        return json(res, 200, {});
+      } catch (err) {
+        return json(res, 502, { error: err.message });
+      } finally {
+        changing = false;
+      }
     }
     if (req.url === '/api/forget') {
       const mac = String(input.mac);

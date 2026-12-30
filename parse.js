@@ -79,4 +79,4 @@ function wifi(text) {
     });
 }
 
-module.exports = { optic, devices, info, wifi };
+module.exports = { records, optic, devices, info, wifi };
